@@ -20,12 +20,13 @@ export class TimezoneFetcher {
   private logger: FastifyBaseLogger;
   private fetchPromises: Map<string, Promise<TimezoneFetchResult>> = new Map();
   private readonly FETCH_TIMEOUT = 2000;
+  private readonly PROXY_FETCH_TIMEOUT = 5000;
+  private readonly PROXY_ATTEMPTS = 2;
   private readonly services: TimezoneService[];
 
   constructor(logger: FastifyBaseLogger) {
     this.logger = logger;
 
-    // Use timezone service URL from env, default to ipinfo.io
     const serviceUrl = env.TIMEZONE_SERVICE_URL || "https://ipinfo.io/json";
 
     this.services = [
@@ -35,6 +36,13 @@ export class TimezoneFetcher {
         parseTimezone: (data) => data?.timezone || null,
       },
     ];
+    if (!env.TIMEZONE_SERVICE_URL) {
+      this.services.push({
+        name: "ipwho.is",
+        url: "https://ipwho.is/",
+        parseTimezone: (data) => (data?.success === false ? null : data?.timezone?.id || null),
+      });
+    }
   }
 
   private startFetch(proxyUrl?: string): Promise<TimezoneFetchResult> {
@@ -89,6 +97,16 @@ export class TimezoneFetcher {
   }
 
   private async fetchTimezoneInternal(proxyUrl?: string): Promise<TimezoneFetchResult> {
+    const attempts = proxyUrl ? this.PROXY_ATTEMPTS : 1;
+    let result: TimezoneFetchResult = { timezone: null };
+    for (let attempt = 1; attempt <= attempts && !result.timezone; attempt++) {
+      result = await this.fetchTimezoneOnce(proxyUrl);
+    }
+    return result;
+  }
+
+  private async fetchTimezoneOnce(proxyUrl?: string): Promise<TimezoneFetchResult> {
+    const timeout = proxyUrl ? this.PROXY_FETCH_TIMEOUT : this.FETCH_TIMEOUT;
     const agent = proxyUrl
       ? proxyUrl.startsWith("socks")
         ? new SocksProxyAgent(proxyUrl)
@@ -100,7 +118,7 @@ export class TimezoneFetcher {
         const response = await axios.get(service.url, {
           httpAgent: agent,
           httpsAgent: agent,
-          timeout: this.FETCH_TIMEOUT,
+          timeout,
         });
 
         const timezone = service.parseTimezone(response.data);
